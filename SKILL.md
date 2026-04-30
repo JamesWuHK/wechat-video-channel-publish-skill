@@ -13,7 +13,8 @@ Use it when the task is specifically about:
 - 上传短视频
 - 设置标题、标签、正文长描述
 - 设置封面图
-- 定时发布或保存草稿
+- 定时发布
+- 保存草稿（best effort；平台 UI 可能在部分状态下拒绝）
 - 发布后补评论
 
 ## Quick Start
@@ -60,7 +61,7 @@ The cookie file is stored outside the repo by default and must never be committe
 
 ### Step 4: Validate Carefully
 
-- Prefer `--draft` when verifying a new selector path or runtime change.
+- Prefer `--draft` when verifying a new selector path or runtime change, but do not combine it with `--schedule`.
 - Treat `cover` and `pinned-comment` as runtime-sensitive features.
 - If UI changes break these steps, keep login and upload logic intact and narrow the failure to the affected selector flow.
 
@@ -91,3 +92,4 @@ The cookie file is stored outside the repo by default and must never be committe
 - Do not print or commit cookie JSON.
 - Do not embed user-specific absolute paths in committed docs except as obvious placeholders.
 - Do not claim comment pinning is fully reliable unless it was verified in the current session.
+- Do not claim `--draft + --schedule` is supported; use `--schedule` without `--draft` for real scheduled publishing.

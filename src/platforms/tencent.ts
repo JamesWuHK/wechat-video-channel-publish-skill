@@ -27,6 +27,10 @@ function formatDurationZh(ms: number): string {
   return `${sec} 秒`;
 }
 
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
 /** 发表页可能被重定向到 /platform 首页，需再次进入 create */
 async function ensureTencentPostCreatePage(page: Page): Promise<void> {
   const onCreate = () => page.url().includes("/post/create");
@@ -423,6 +427,7 @@ async function selectCover(page: Page, coverFile?: string): Promise<void> {
       }
       emit(5, 8, "COVER", `已尝试上传封面: ${path.basename(coverPath)}`);
       await sleep(1500);
+      await confirmCoverDialogs(page);
       return;
     } catch {
       /* try next candidate */
@@ -440,6 +445,39 @@ async function selectCover(page: Page, coverFile?: string): Promise<void> {
   }
 
   emit(5, 8, "COVER", "未定位到封面控件，跳过", false);
+}
+
+async function confirmCoverDialogs(page: Page): Promise<void> {
+  for (let round = 0; round < 3; round++) {
+    const visibleDialog = page.locator("div.weui-desktop-dialog:visible").last();
+    if ((await visibleDialog.count()) === 0) return;
+
+    const primaryButtons = [
+      visibleDialog
+        .locator('div.weui-desktop-dialog__ft button.weui-desktop-btn_primary:has-text("确定")')
+        .first(),
+      visibleDialog
+        .locator('div.weui-desktop-dialog__ft button.weui-desktop-btn_primary:has-text("确认")')
+        .first(),
+      visibleDialog.getByRole("button", { name: "确定" }).first(),
+      visibleDialog.getByRole("button", { name: "确认" }).first(),
+    ];
+
+    let clicked = false;
+    for (const button of primaryButtons) {
+      if ((await button.count()) === 0) continue;
+      try {
+        await button.click({ timeout: 5000, force: true });
+        await sleep(1000);
+        clicked = true;
+        break;
+      } catch {
+        /* try next button */
+      }
+    }
+
+    if (!clicked) return;
+  }
 }
 
 async function addCollection(page: Page): Promise<void> {
@@ -514,7 +552,8 @@ async function detectUploadStatus(page: Page, videoPath: string): Promise<void> 
 
 async function setScheduleTime(page: Page, publishDate: Date): Promise<void> {
   const mod = selectAllModifier();
-  await page.locator("label").filter({ hasText: "定时" }).nth(1).click();
+  await confirmCoverDialogs(page);
+  await page.locator("label").filter({ hasText: "定时" }).nth(1).click({ force: true });
   await page.click('input[placeholder="请选择发表时间"]');
 
   const m = publishDate.getMonth() + 1;
@@ -540,7 +579,7 @@ async function setScheduleTime(page: Page, publishDate: Date): Promise<void> {
 
   await page.click('input[placeholder="请选择时间"]');
   await page.keyboard.press(`${mod}+A`);
-  await page.keyboard.type(String(publishDate.getHours()));
+  await page.keyboard.type(`${pad2(publishDate.getHours())}:${pad2(publishDate.getMinutes())}`);
   await page.locator("div.input-editor").click();
 }
 
@@ -553,28 +592,232 @@ async function addShortTitle(page: Page, title: string): Promise<void> {
   if ((await short.count()) > 0) await short.fill(formatShortTitle(title));
 }
 
-async function clickPublish(page: Page, draft: boolean): Promise<void> {
-  for (;;) {
-    try {
-      if (draft) {
-        const b = page.locator('div.form-btns button:has-text("保存草稿")');
-        if ((await b.count()) > 0) await b.click();
-        await page.waitForURL("**/post/list**", { timeout: 5000 });
-      } else {
-        const b = page.locator('div.form-btns button:has-text("发表")');
-        if ((await b.count()) > 0) await b.click();
-        await page.waitForURL("https://channels.weixin.qq.com/platform/post/list", {
-          timeout: 5000,
-        });
+async function confirmSubmissionDialogs(page: Page): Promise<void> {
+  for (let round = 0; round < 3; round++) {
+    const visibleDialog = page.locator("div.weui-desktop-dialog:visible").last();
+    if ((await visibleDialog.count()) === 0) return;
+
+    const confirmButtons = [
+      visibleDialog.getByRole("button", { name: "保存草稿" }).first(),
+      visibleDialog.getByRole("button", { name: "继续发表" }).first(),
+      visibleDialog.getByRole("button", { name: "发表" }).first(),
+      visibleDialog.getByRole("button", { name: "确定" }).first(),
+      visibleDialog.getByRole("button", { name: "确认" }).first(),
+      visibleDialog.getByRole("button", { name: "我知道了" }).first(),
+    ];
+
+    let clicked = false;
+    for (const button of confirmButtons) {
+      if ((await button.count()) === 0) continue;
+      try {
+        await button.click({ timeout: 5000, force: true });
+        await sleep(1000);
+        clicked = true;
+        break;
+      } catch {
+        /* try next button */
       }
-      return;
-    } catch {
-      const url = page.url();
-      if (draft && (url.includes("post/list") || url.includes("draft"))) return;
-      if (!draft && url.includes("https://channels.weixin.qq.com/platform/post/list")) return;
-      await sleep(500);
+    }
+    if (!clicked) return;
+  }
+}
+
+async function hasPostSubmitSuccess(page: Page, draft: boolean): Promise<boolean> {
+  const url = page.url();
+  if (/\/platform\/post\/list/.test(url)) return true;
+  if (draft && /\/platform\/post\/draft/.test(url)) return true;
+
+  const successTexts = draft
+    ? ["保存成功", "已保存", "草稿已保存", "已存入草稿"]
+    : ["发表成功", "发布成功", "已发表", "提交成功", "审核中"];
+  for (const text of successTexts) {
+    const visible = await page
+      .getByText(text, { exact: false })
+      .first()
+      .isVisible()
+      .catch(() => false);
+    if (visible) return true;
+  }
+  return false;
+}
+
+async function visibleSubmissionError(page: Page): Promise<string | null> {
+  const candidates = [
+    "请选择发表时间",
+    "请选择时间",
+    "请填写",
+    "不能为空",
+    "保存失败",
+    "发表失败",
+    "上传失败",
+  ];
+
+  for (const text of candidates) {
+    const locator = page.getByText(text, { exact: false }).first();
+    if (await locator.isVisible().catch(() => false)) {
+      return (await locator.innerText().catch(() => text)).trim() || text;
     }
   }
+  return null;
+}
+
+async function collectSubmitDiagnostics(page: Page, actionName?: string): Promise<string> {
+  const domDiagnostics = await page
+    .evaluate(() => {
+      const root = globalThis as any;
+      const isVisible = (el: any) => {
+        const style = root.getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        return style.visibility !== "hidden" && style.display !== "none" && rect.width > 0 && rect.height > 0;
+      };
+      const buttons = Array.from(root.document.querySelectorAll("button"))
+        .filter(isVisible)
+        .map((button: any) => ({
+          text: (button.textContent ?? "").trim().replace(/\s+/g, " "),
+          className: button.className,
+          disabled: button.disabled,
+        }))
+        .filter((button) => button.text);
+      const dialogs = Array.from(root.document.querySelectorAll(".weui-desktop-dialog"))
+        .filter(isVisible)
+        .map((dialog: any) => (dialog.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 300));
+      const inputs = Array.from(root.document.querySelectorAll("input, textarea"))
+        .filter(isVisible)
+        .map((el: any) => ({
+          placeholder: el.placeholder,
+          value: el.value,
+          className: el.className,
+        }))
+        .filter((input) => input.placeholder || input.value);
+      const submitLikeElements = Array.from(root.document.querySelectorAll("body *"))
+        .filter(isVisible)
+        .map((el: any) => {
+          const text = (el.textContent ?? "").trim().replace(/\s+/g, " ");
+          return {
+            tag: el.tagName,
+            text,
+            className: el.className,
+            role: el.getAttribute("role"),
+            ariaDisabled: el.getAttribute("aria-disabled"),
+          };
+        })
+        .filter((el) => el.text === "保存草稿" || el.text === "发表" || el.text.includes("保存草稿 手机预览 发表"))
+        .slice(0, 50);
+      return JSON.stringify({ buttons, dialogs, inputs, submitLikeElements }, null, 2);
+    })
+    .catch((err) => `diagnostics unavailable: ${err instanceof Error ? err.message : String(err)}`);
+
+  const selectorDiagnostics: Record<string, unknown> = {};
+  const selectors = [
+    ".weui-desktop-btn",
+    "[class*=btn]",
+    "div.form-btns",
+    actionName ? `text="${actionName}"` : "",
+  ].filter(Boolean);
+  for (const selector of selectors) {
+    selectorDiagnostics[selector] = await page
+      .locator(selector)
+      .evaluateAll((els: any[]) =>
+        els.slice(-20).map((el: any) => ({
+          text: (el.textContent ?? "").trim().replace(/\s+/g, " "),
+          className: el.className,
+          disabled: el.disabled,
+          ariaDisabled: el.getAttribute?.("aria-disabled"),
+        }))
+      )
+      .catch((err) => `locator unavailable: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  return JSON.stringify({ domDiagnostics, selectorDiagnostics }, null, 2);
+}
+
+async function writeSubmitDebugArtifacts(page: Page, reason: string): Promise<string | null> {
+  if (process.env.SOCIAL_PUBLISH_DEBUG_ARTIFACTS !== "1") return null;
+
+  const debugDir = process.env.SOCIAL_PUBLISH_DEBUG_DIR || "/tmp/wechat-video-channel-publish-skill";
+  fs.mkdirSync(debugDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const base = path.join(debugDir, `submit-${stamp}`);
+  const diagnostics = await collectSubmitDiagnostics(page);
+  fs.writeFileSync(
+    `${base}.json`,
+    JSON.stringify({ reason, url: page.url(), diagnostics }, null, 2),
+    "utf-8"
+  );
+  await page.screenshot({ path: `${base}.png`, fullPage: true }).catch(() => {});
+  return base;
+}
+
+async function clickPublish(page: Page, draft: boolean): Promise<void> {
+  const actionName = draft ? "保存草稿" : "发表";
+  const startedAt = Date.now();
+  const rawSubmitTimeout = process.env.SOCIAL_PUBLISH_SUBMIT_TIMEOUT_MS;
+  const parsedSubmitTimeout = rawSubmitTimeout ? Number(rawSubmitTimeout) : NaN;
+  const timeoutMs =
+    Number.isFinite(parsedSubmitTimeout) && parsedSubmitTimeout >= 5000
+      ? Math.floor(parsedSubmitTimeout)
+      : 180_000;
+  let clicks = 0;
+  let lastError = "";
+  let buttonSeen = false;
+
+  while (Date.now() - startedAt < timeoutMs) {
+    if (await hasPostSubmitSuccess(page, draft)) return;
+
+    await confirmCoverDialogs(page);
+    await confirmSubmissionDialogs(page);
+
+    const validationError = await visibleSubmissionError(page);
+    if (validationError) {
+      throw new Error(`${actionName}前页面校验失败: ${validationError}`);
+    }
+
+    const submitCandidates = [
+      page.locator(`div.form-btns .weui-desktop-btn:has-text("${actionName}")`).last(),
+      page.locator(`.weui-desktop-btn:has-text("${actionName}")`).last(),
+      page.locator(`div.form-btns [class*="btn"]:has-text("${actionName}")`).last(),
+      page.locator(`[class*="btn"]:has-text("${actionName}")`).last(),
+      page.locator("div.form-btns").getByRole("button", { name: actionName, exact: true }).last(),
+      page.getByRole("button", { name: actionName, exact: true }).last(),
+      page.locator("div.form-btns").getByText(actionName, { exact: true }).last(),
+      page.getByText(actionName, { exact: true }).last(),
+    ];
+
+    if (clicks < 3) {
+      for (const candidate of submitCandidates) {
+        if ((await candidate.count()) === 0) continue;
+        buttonSeen = true;
+        clicks += 1;
+        try {
+          await candidate.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+          await candidate.click({ timeout: 8000, force: clicks > 1 });
+          break;
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+        }
+      }
+    }
+
+    try {
+      await page.waitForURL(/\/platform\/post\/(list|draft)/, { timeout: 10_000 });
+    } catch {
+      /* keep polling explicit success/error states */
+    }
+
+    if (await hasPostSubmitSuccess(page, draft)) return;
+    await sleep(1000);
+  }
+
+  const detail = [
+    buttonSeen ? "" : " 未定位到提交按钮。",
+    lastError ? ` 最后一次点击错误: ${lastError}` : "",
+  ].join("");
+  const diagnostics = await collectSubmitDiagnostics(page, actionName);
+  const artifactBase = await writeSubmitDebugArtifacts(page, `${actionName} timeout`);
+  const artifactDetail = artifactBase ? ` 调试快照: ${artifactBase}.json / ${artifactBase}.png。` : "";
+  throw new Error(
+    `${actionName}未在 ${formatDurationZh(timeoutMs)} 内确认成功，当前 URL: ${page.url()}。${detail}${artifactDetail}\n${diagnostics}`
+  );
 }
 
 async function tryPostPinnedComment(page: Page, pinnedComment?: string): Promise<void> {
@@ -681,7 +924,11 @@ export async function publishTencentVideo(opts: TencentPublishOptions): Promise<
     await detectUploadStatus(page, videoPath);
     await selectCover(page, opts.coverFile);
 
-    if (opts.schedule) await setScheduleTime(page, opts.schedule);
+    if (opts.schedule && opts.draft) {
+      emit(7, total, "SCHEDULE", "草稿模式跳过定时设置；视频号当前不稳定支持“定时 + 保存草稿”", false);
+    } else if (opts.schedule) {
+      await setScheduleTime(page, opts.schedule);
+    }
     await addShortTitle(page, opts.title);
 
     emit(7, total, "PUBLISHING", opts.draft ? "草稿" : "发表");

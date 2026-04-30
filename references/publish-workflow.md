@@ -6,6 +6,7 @@ Use this sequence:
    - `node dist/cli.js tencent check --account <name>`
 2. Prefer a draft run when validating a new content shape:
    - add `--draft`
+   - do not combine `--draft` with `--schedule`; video号 may refuse to save scheduled drafts
 3. Use absolute paths:
    - `--file /absolute/path/to/video.mp4`
    - `--cover /absolute/path/to/cover.jpg`
@@ -16,6 +17,8 @@ Use this sequence:
    - `cover` -> `--cover`
    - `pinned_comment` -> `--pinned-comment`
    - `publish_at` -> `--schedule`
+
+For real scheduled publishing, omit `--draft`. For safe form-fill validation, use `--draft` without `--schedule`.
 
 Example:
 
