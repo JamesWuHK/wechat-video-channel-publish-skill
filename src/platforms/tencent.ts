@@ -34,14 +34,40 @@ function pad2(n: number): string {
 /** 发表页可能被重定向到 /platform 首页，需再次进入 create */
 async function ensureTencentPostCreatePage(page: Page): Promise<void> {
   const onCreate = () => page.url().includes("/post/create");
+  const onPlatformHome = () =>
+    page.url() === "https://channels.weixin.qq.com/platform" ||
+    page.url() === "https://channels.weixin.qq.com/platform/";
+
+  const clickPublishEntryFromHome = async (): Promise<boolean> => {
+    if (!onPlatformHome()) return false;
+    const publishButton = page.getByRole("button", { name: "发表视频", exact: true }).first();
+    if ((await publishButton.count()) === 0) return false;
+    try {
+      await publishButton.click({ timeout: 10_000 });
+      await page.waitForURL(/\/platform\/post\/create/, { timeout: 90_000 });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   for (let i = 0; i < 3; i++) {
     if (onCreate()) return;
     await page.goto(CREATE_URL, { waitUntil: "load", timeout: 120_000 });
+    await sleep(1500);
     try {
-      await page.waitForURL(/\/platform\/post\/create/, { timeout: 90_000 });
+      await page.waitForLoadState("networkidle", { timeout: 15_000 });
     } catch {
-      /* 继续重试 */
+      /* ignore */
     }
+    if (onCreate()) return;
+    if (await clickPublishEntryFromHome()) return;
+    try {
+      await page.waitForURL(/\/platform\/post\/create/, { timeout: 10_000 });
+    } catch {
+      /* continue retry */
+    }
+    if (onCreate()) return;
     await sleep(2000);
   }
   if (!onCreate()) {
